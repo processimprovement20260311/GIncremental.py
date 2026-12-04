@@ -2178,4 +2178,4 @@ with tabs[4]:
                         st.rerun()
                 with col2:
                     if st.button("⏩⏩ Sim Rest of Playoffs", key="sim_rest_playoffs"):
-                        s = step_playoffs_entire(
+                        s = step_playoffs_entire(s)
