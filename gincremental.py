@@ -239,7 +239,6 @@ def sim_game(home, away, venue, must_win, subs, comp, rnd, game_date, ratings, s
     winner = None
     ot = False
 
-    # FORCED WINNER LOGIC
     if forced_winner:
         if forced_winner == home:
             if hs <= ass:
@@ -610,7 +609,6 @@ def m10_new_state(seed, season_num=1, defending_champ=None, forced_weather=None,
         "soe": None,
         "playoffs": None,
         "last_top8": [],
-        # Manual overrides
         "cup_overrides": {},
         "soe_overrides": {},
         "playoff_overrides": {},
@@ -779,7 +777,6 @@ def play_bo7(state, hi, lo, tag, idx, forced_winner=None):
             state["run_seed"], state["season"], tag, idx * 10 + g,
         )
 
-        # If forced winner, force the series winner
         f_win = forced_winner if forced_winner else None
 
         r = sim_game(
@@ -917,14 +914,12 @@ def soe_two_leg(state, t1, t2, tag, idx, forced_winner=None):
     s1 = game_subs(state["run_seed"], state["season"], tag + "A", idx)
     s2 = game_subs(state["run_seed"], state["season"], tag + "B", idx)
 
-    # Force leg 1 if forced winner is t1 (home)
     r1 = sim_game(
         t1, t2, "home", False, s1, "soe_r32", "L1", "TBD",
         ratings, state["season"], state["weather"],
         forced_winner=t1 if forced_winner == t1 else (t2 if forced_winner == t2 else None)
     )
 
-    # Force leg 2 if forced winner is t2 (home)
     r2 = sim_game(
         t2, t1, "home", False, s2, "soe_r32", "L2", "TBD",
         ratings, state["season"], state["weather"],
@@ -1416,7 +1411,8 @@ def get_playoff_path(team, p_data):
 def show_matchup_previews(matchups, label="Upcoming Matchups", seeds=None, is_playoff=False, p_data=None, current_table=None):
     if not matchups:
         return
-    st.markdown(f"### {label}")
+    if label:
+        st.markdown(f"### {label}")
 
     for m in matchups:
         t1, t2 = m
@@ -1979,7 +1975,6 @@ with tabs[4]:
         if s["league_next_round"] > 1:
             ranked, table = m10_league_table(s)
             
-            # Calculate Last 10 for each team
             last10 = {t: [] for t in TEAMS}
             for r in s["league_results"]:
                 if r["competition"] == "league":
@@ -2277,7 +2272,6 @@ with tabs[4]:
                         st.session_state[LIVE_KEY] = s
                         st.rerun()
 
-                # Show manual overrides for the current stage
                 stage = p["stage"]
                 if stage == "wc":
                     matchups = p["wc_matchups"]
@@ -2292,49 +2286,41 @@ with tabs[4]:
                     matchups = p["sb_matchups"]
                     comp = "Super Bowl"
                 
-                if stage != "sb":
-                    st.markdown(f"### {comp} Matchups")
-                    
-                    show_matchup_previews(matchups, label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
+                st.markdown(f"### {comp} Matchups")
+                
+                show_matchup_previews(matchups, label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
 
-                    for i, (hi, lo) in enumerate(matchups):
-                        st.write(f"**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
+                for i, (hi, lo) in enumerate(matchups):
+                    is_current = (i == p["current_idx"])
+                    label_prefix = "▶️ " if is_current else ("✅ " if i < p["current_idx"] else "")
+                    
+                    st.write(f"{label_prefix}**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
+                    
+                    if is_current:
                         c1, c2 = st.columns([1, 1])
                         with c1:
+                            # Use on_change or direct key read to avoid lag
                             mode = st.radio("Action", ["Sim", "Manual"], key=f"playoff_{stage}_mode_{i}", horizontal=True, label_visibility="collapsed")
                         with c2:
                             if mode == "Manual":
                                 win = st.selectbox("Winner", [hi, lo], key=f"playoff_{stage}_win_{i}", label_visibility="collapsed")
                                 s["playoff_overrides"][(stage, i)] = win
-                            elif (stage, i) in s["playoff_overrides"]:
-                                del s["playoff_overrides"][(stage, i)]
+                            else:
+                                if (stage, i) in s["playoff_overrides"]:
+                                    del s["playoff_overrides"][(stage, i)]
+                    else:
+                        st.write("")
 
+                if p["current_idx"] < len(matchups):
                     if st.button(f"Sim Next {comp} Game", key=f"sim_next_{stage}"):
-                        idx = p["current_idx"]
-                        if idx < len(matchups):
-                            f_win = s["playoff_overrides"].get((stage, idx))
-                            s = sim_one_playoff_game(s, forced_winner=f_win)
-                            st.session_state[LIVE_KEY] = s
-                            st.rerun()
-                else:
-                    hi, lo = matchups[0]
-                    st.markdown(f"### {comp} Matchup")
-                    
-                    show_matchup_previews([(hi, lo)], label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
-
-                    st.write(f"**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
-                    c1, c2 = st.columns([1, 1])
-                    with c1:
-                        mode = st.radio("Action", ["Sim", "Manual"], key=f"playoff_{stage}_mode_0", horizontal=True, label_visibility="collapsed")
-                    with c2:
-                        if mode == "Manual":
-                            win = st.selectbox("Winner", [hi, lo], key=f"playoff_{stage}_win_0", label_visibility="collapsed")
-                            s["playoff_overrides"][(stage, 0)] = win
-                        elif (stage, 0) in s["playoff_overrides"]:
-                            del s["playoff_overrides"][(stage, 0)]
-
-                    if st.button(f"Sim {comp}", key=f"sim_next_{stage}"):
-                        f_win = s["playoff_overrides"].get((stage, 0))
+                        # Directly read from session state to bypass render lag
+                        mode_key = f"playoff_{stage}_mode_{p['current_idx']}"
+                        win_key = f"playoff_{stage}_win_{p['current_idx']}"
+                        
+                        f_win = None
+                        if st.session_state.get(mode_key) == "Manual":
+                            f_win = st.session_state.get(win_key)
+                            
                         s = sim_one_playoff_game(s, forced_winner=f_win)
                         st.session_state[LIVE_KEY] = s
                         st.rerun()
