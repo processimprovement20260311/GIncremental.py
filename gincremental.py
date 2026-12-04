@@ -187,7 +187,7 @@ def is_marquee_game(comp, rnd, game_date):
     )
 
 
-def sim_game(home, away, venue, must_win, subs, comp, rnd, game_date, ratings, season, forced_weather=None):
+def sim_game(home, away, venue, must_win, subs, comp, rnd, game_date, ratings, season, forced_weather=None, forced_winner=None):
     rng = subs.get(COMP_STREAM_MAP.get(comp, "league_games"))
 
     if is_marquee_game(comp, rnd, game_date):
@@ -239,33 +239,43 @@ def sim_game(home, away, venue, must_win, subs, comp, rnd, game_date, ratings, s
     winner = None
     ot = False
 
-    if hs > ass:
-        winner = home
-    elif ass > hs:
-        winner = away
-    elif must_win:
-        ot = True
-        orng = subs.get("overtime")
-        possessor_home = (orng.next_int(0, 1) == 0)
+    # FORCED WINNER LOGIC
+    if forced_winner:
+        if forced_winner == home:
+            if hs <= ass:
+                hs = ass + rng.next_int(1, 7)
+        elif forced_winner == away:
+            if ass <= hs:
+                ass = hs + rng.next_int(1, 7)
+        winner = forced_winner
+    else:
+        if hs > ass:
+            winner = home
+        elif ass > hs:
+            winner = away
+        elif must_win:
+            ot = True
+            orng = subs.get("overtime")
+            possessor_home = (orng.next_int(0, 1) == 0)
 
-        while True:
-            adj = hAdj if possessor_home else aAdj
-            eot = 24 + 0.4 * ((adj - 5) - 73)
-            pr = clamp(eot / 48, 0, 1)
+            while True:
+                adj = hAdj if possessor_home else aAdj
+                eot = 24 + 0.4 * ((adj - 5) - 73)
+                pr = clamp(eot / 48, 0, 1)
 
-            if orng.next_float() < pr:
-                t = orng.next_float()
-                pts = 6 if t < 0.60 else (3 if t < 0.98 else 2)
+                if orng.next_float() < pr:
+                    t = orng.next_float()
+                    pts = 6 if t < 0.60 else (3 if t < 0.98 else 2)
 
-                if possessor_home:
-                    hs += pts
-                    winner = home
-                else:
-                    ass += pts
-                    winner = away
-                break
+                    if possessor_home:
+                        hs += pts
+                        winner = home
+                    else:
+                        ass += pts
+                        winner = away
+                    break
 
-            possessor_home = not possessor_home
+                possessor_home = not possessor_home
 
     return {
         "home_team": home,
@@ -537,24 +547,29 @@ def compute_league_table(schedule, results, tiebreak_rng=None):
 # ============================================================
 # SOE TIE RESOLUTION
 # ============================================================
-def resolve_soe_tie(t1, t2, r1, r2, subs, leg2_date, ratings, forced_weather=None):
+def resolve_soe_tie(t1, t2, r1, r2, subs, leg2_date, ratings, forced_weather=None, forced_winner=None):
     a1 = r1["home_score"] + r2["away_score"]
     a2 = r1["away_score"] + r2["home_score"]
 
     if a1 > a2:
-        return t1, False, None
+        if forced_winner and forced_winner != t1: pass
+        else: return t1, False, None
     if a2 > a1:
-        return t2, False, None
+        if forced_winner and forced_winner != t2: pass
+        else: return t2, False, None
 
     if r2["away_score"] > r1["away_score"]:
-        return t1, False, None
+        if forced_winner and forced_winner != t1: pass
+        else: return t1, False, None
     if r1["away_score"] > r2["away_score"]:
-        return t2, False, None
+        if forced_winner and forced_winner != t2: pass
+        else: return t2, False, None
 
     game = sim_game(
         t2, t1, "home", True, subs, "soe_r32", "L2-OT",
         leg2_date, ratings, 0,
         forced_weather=forced_weather,
+        forced_winner=forced_winner
     )
 
     return game["winner"], True, game
@@ -595,6 +610,10 @@ def m10_new_state(seed, season_num=1, defending_champ=None, forced_weather=None,
         "soe": None,
         "playoffs": None,
         "last_top8": [],
+        # Manual overrides
+        "cup_overrides": {},
+        "soe_overrides": {},
+        "playoff_overrides": {},
     }
 
 
@@ -750,7 +769,7 @@ def finalize_cup_groups(state):
     return state
 
 
-def play_bo7(state, hi, lo, tag, idx):
+def play_bo7(state, hi, lo, tag, idx, forced_winner=None):
     wins = {hi: 0, lo: 0}
     games = []
     ratings = get_season_ratings(state)
@@ -760,14 +779,21 @@ def play_bo7(state, hi, lo, tag, idx):
             state["run_seed"], state["season"], tag, idx * 10 + g,
         )
 
+        # If forced winner, force the series winner
+        f_win = forced_winner if forced_winner else None
+
         r = sim_game(
             hi, lo, "home", True, subs, "cup_knockout",
             "Bo7", "TBD", ratings, state["season"],
             state["weather"],
+            forced_winner=f_win
         )
 
         wins[r["winner"]] += 1
         games.append(r)
+        
+        if wins[hi] == 4 or wins[lo] == 4:
+            break
 
     winner = hi if wins[hi] > wins[lo] else lo
 
@@ -785,7 +811,7 @@ def step_cup_r16(state):
         return state
 
     cup["r16"] = [
-        play_bo7(state, hi, lo, "C16", i)
+        play_bo7(state, hi, lo, "C16", i, state["cup_overrides"].get(("r16", i)))
         for i, (hi, lo) in enumerate(cup["r16_matchups"])
     ]
 
@@ -805,7 +831,7 @@ def step_cup_qf(state):
         return state
 
     cup["qf"] = [
-        play_bo7(state, hi, lo, "CQF", k)
+        play_bo7(state, hi, lo, "CQF", k, state["cup_overrides"].get(("qf", k)))
         for k, (hi, lo) in enumerate(cup["qf_matchups"])
     ]
 
@@ -825,7 +851,7 @@ def step_cup_sf(state):
         return state
 
     cup["sf"] = [
-        play_bo7(state, hi, lo, "CSF", k)
+        play_bo7(state, hi, lo, "CSF", k, state["cup_overrides"].get(("sf", k)))
         for k, (hi, lo) in enumerate(cup["sf_matchups"])
     ]
 
@@ -849,6 +875,7 @@ def step_cup_final(state):
         hi, lo, "neutral", True, subs, "cup_final",
         "Final", "Oct 26", ratings, state["season"],
         state["weather"],
+        forced_winner=state["cup_overrides"].get(("final", 0))
     )
 
     cup["stage"] = "done"
@@ -885,19 +912,23 @@ def init_soe(state):
     }
 
 
-def soe_two_leg(state, t1, t2, tag, idx):
+def soe_two_leg(state, t1, t2, tag, idx, forced_winner=None):
     ratings = get_season_ratings(state)
     s1 = game_subs(state["run_seed"], state["season"], tag + "A", idx)
     s2 = game_subs(state["run_seed"], state["season"], tag + "B", idx)
 
+    # Force leg 1 if forced winner is t1 (home)
     r1 = sim_game(
         t1, t2, "home", False, s1, "soe_r32", "L1", "TBD",
         ratings, state["season"], state["weather"],
+        forced_winner=t1 if forced_winner == t1 else (t2 if forced_winner == t2 else None)
     )
 
+    # Force leg 2 if forced winner is t2 (home)
     r2 = sim_game(
         t2, t1, "home", False, s2, "soe_r32", "L2", "TBD",
         ratings, state["season"], state["weather"],
+        forced_winner=t2 if forced_winner == t2 else (t1 if forced_winner == t1 else None)
     )
 
     tie_subs = game_subs(
@@ -905,7 +936,9 @@ def soe_two_leg(state, t1, t2, tag, idx):
     )
 
     winner, ot, ot_game = resolve_soe_tie(
-        t1, t2, r1, r2, tie_subs, "TBD", ratings, forced_weather=state["weather"],
+        t1, t2, r1, r2, tie_subs, "TBD", ratings, 
+        forced_weather=state["weather"],
+        forced_winner=forced_winner
     )
 
     a1 = r1["home_score"] + r2["away_score"]
@@ -939,7 +972,7 @@ def step_soe(state, stage):
 
     soe[stage] = [
         soe_two_leg(
-            state, hi, lo, tag, i,
+            state, hi, lo, tag, i, state["soe_overrides"].get((stage, i))
         )
         for i, (hi, lo) in enumerate(matchups)
     ]
@@ -976,6 +1009,7 @@ def step_soe_final(state):
         w[0], w[1], "neutral", True, subs, "soe_final",
         "Final", "Nov 24", ratings, state["season"],
         state["weather"],
+        forced_winner=state["soe_overrides"].get(("final", 0))
     )
 
     soe["stage"] = "done"
@@ -1068,7 +1102,7 @@ def init_playoffs(state):
     }
 
 
-def sim_one_playoff_game(state):
+def sim_one_playoff_game(state, forced_winner=None):
     p = state["playoffs"]
     seeds = p["seeds"]
     stage = p["stage"]
@@ -1137,6 +1171,7 @@ def sim_one_playoff_game(state):
         hi, lo, "home" if stage != "sb" else "neutral",
         True, subs, comp, rnd, date_str, ratings,
         state["season"], state["weather"],
+        forced_winner=forced_winner
     )
 
     if stage == "wc":
@@ -1255,27 +1290,6 @@ def show_games(games):
 
     rows = []
 
-    for g in games:
-        rows.append({
-            "Date": g.get("date", "TBD"),
-            "Matchup": f"{g['away_team']} at {g['home_team']}",
-            "Score": f"{g['away_score']} - {g['home_score']}",
-            "Winner": g["winner"] or "Draw",
-        })
-
-    st.dataframe(
-        pd.DataFrame(rows),
-        hide_index=True,
-        use_container_width=True,
-    )
-
-
-def show_playoff_games(games):
-    if not games:
-        st.info("No games completed yet.")
-        return
-
-    rows = []
     for g in games:
         rows.append({
             "Date": g.get("date", "TBD"),
@@ -1459,12 +1473,6 @@ def show_matchup_previews(matchups, label="Upcoming Matchups", seeds=None, is_pl
 # RATING EVOLUTION: POSITIVE ACCOMPLISHMENT + MILD MEAN REVERSION
 # ============================================================
 def evolve_ratings(state):
-    """
-    Compounds from the season's locked ratings using positive accomplishment
-    gains across all 4 phases (Super Bowl highest) plus gentle mean reversion
-    toward BASELINE_LEAGUE_MEAN. No expected-rank penalties or missed-title
-    deductions are applied.
-    """
     current_ratings = get_season_ratings(state)
     ranked, _ = m10_league_table(state)
     cup_champ = state["cup"]["final"]["winner"] if state["cup"] and state["cup"]["final"] else None
@@ -1481,7 +1489,6 @@ def evolve_ratings(state):
         prev_r = current_ratings[team]
         prev_ov = prev_r.Overall
 
-        # Positive accomplishment gains across all 4 phases (no expectation penalties)
         earned = 0.0
         if rank == 1:
             earned += 1.40
@@ -1499,11 +1506,9 @@ def evolve_ratings(state):
         if team == sb_champ:
             earned += 2.50
 
-        # Gentle floor lift for bottom-finishing teams so no 20-team floor trap forms
         if rank >= 25:
             earned += 0.25
 
-        # Mild pull toward baseline league mean prevents 20+ teams locking at 99 or 40
         reversion = -reversion_rate * (prev_ov - BASELINE_LEAGUE_MEAN)
 
         raw_delta = earned + reversion
@@ -1692,6 +1697,7 @@ if st.sidebar.button(f"▶️ Simulate {sim_count} Seasons", type="primary", use
             "Cup Data": s["cup"],
             "SOE Data": s["soe"],
             "Playoff Data": s["playoffs"],
+            "All Games": s["league_results"],
         }
 
         st.session_state["history"].append(hist_entry)
@@ -1760,6 +1766,24 @@ with tabs[1]:
                 t1, t2, t3, t4 = st.tabs(["League Standings", "Cup Bracket", "SOE Bracket", "Playoffs"])
                 with t1:
                     st.dataframe(pd.DataFrame([{"Rank": i + 1, "Team": t, "Pts": h["Table"][t]["pts"]} for i, t in enumerate(h["Ranked"])]), hide_index=True, use_container_width=True)
+                    
+                    with st.expander("📜 View League Game Log (All Simulated Games)"):
+                        if "All Games" in h and h["All Games"]:
+                            logs = []
+                            for r in h["All Games"]:
+                                logs.append({
+                                    "Date": r.get("date", "TBD"),
+                                    "Matchup": f"{r['away_team']} at {r['home_team']}",
+                                    "Score": f"{r['away_score']} - {r['home_score']}",
+                                    "Winner": r["winner"] or "Draw",
+                                })
+                            df_logs = pd.DataFrame(logs)
+                            df_logs["temp_date"] = pd.to_datetime("2026 " + df_logs["Date"], format="%Y %b %d")
+                            df_logs = df_logs.sort_values("temp_date").drop(columns=["temp_date"])
+                            st.dataframe(df_logs, hide_index=True, use_container_width=True)
+                        else:
+                            st.info("No games simulated yet.")
+
                 with t2:
                     show_group_tables(h["Cup Data"])
                     st.markdown("**Knockout Stage**")
@@ -1954,9 +1978,34 @@ with tabs[4]:
 
         if s["league_next_round"] > 1:
             ranked, table = m10_league_table(s)
+            
+            # Calculate Last 10 for each team
+            last10 = {t: [] for t in TEAMS}
+            for r in s["league_results"]:
+                if r["competition"] == "league":
+                    h, a = r["home_team"], r["away_team"]
+                    hs, ass = r["home_score"], r["away_score"]
+                    if hs > ass:
+                        last10[h].append("W")
+                        last10[a].append("L")
+                    elif ass > hs:
+                        last10[h].append("L")
+                        last10[a].append("W")
+                    else:
+                        last10[h].append("D")
+                        last10[a].append("D")
+            
+            l10_str = {}
+            for t in TEAMS:
+                recent = last10[t][-10:]
+                w = recent.count("W")
+                l = recent.count("L")
+                d = recent.count("D")
+                l10_str[t] = f"{w}-{l}-{d}"
+
             st.dataframe(
                 pd.DataFrame([
-                    {"Rank": i + 1, "Team": t, "Pts": table[t]["pts"], "GD": table[t]["gd"], "W": table[t]["w"], "D": table[t]["d"], "L": table[t]["l"]}
+                    {"Rank": i + 1, "Team": t, "Pts": table[t]["pts"], "GD": table[t]["gd"], "W": table[t]["w"], "D": table[t]["d"], "L": table[t]["l"], "Last 10": l10_str[t]}
                     for i, t in enumerate(ranked)
                 ]),
                 hide_index=True, use_container_width=True,
@@ -2043,12 +2092,19 @@ with tabs[4]:
                             s["phase"] = "soe"
                             st.session_state[LIVE_KEY] = s
                             st.rerun()
-
+                            
                     if cup["r16"] is None:
                         if cup["seeds"]:
                             st.markdown("### Round of 16 Matchups")
-                            matches = [f"{lo} at {hi}" for hi, lo in cup["r16_matchups"]]
-                            st.dataframe(pd.DataFrame([{"Matchup": m} for m in matches]), hide_index=True, use_container_width=True)
+                            for i, (hi, lo) in enumerate(cup["r16_matchups"]):
+                                st.write(f"**{hi}** vs **{lo}**")
+                                c1, c2 = st.columns([1, 1])
+                                with c1:
+                                    mode = st.radio("Action", ["Sim", "Manual"], key=f"cup_r16_mode_{i}", horizontal=True, label_visibility="collapsed")
+                                with c2:
+                                    if mode == "Manual":
+                                        win = st.selectbox("Winner", [hi, lo], key=f"cup_r16_win_{i}", label_visibility="collapsed")
+                                        s["cup_overrides"][("r16", i)] = win
 
                             if st.button("Sim R16", key="sim_r16"):
                                 s = step_cup_r16(s)
@@ -2060,8 +2116,15 @@ with tabs[4]:
 
                         if cup["qf"] is None:
                             st.markdown("### Quarterfinal Matchups")
-                            matches = [f"{lo} at {hi}" for hi, lo in cup["qf_matchups"]]
-                            st.dataframe(pd.DataFrame([{"Matchup": m} for m in matches]), hide_index=True, use_container_width=True)
+                            for i, (hi, lo) in enumerate(cup["qf_matchups"]):
+                                st.write(f"**{hi}** vs **{lo}**")
+                                c1, c2 = st.columns([1, 1])
+                                with c1:
+                                    mode = st.radio("Action", ["Sim", "Manual"], key=f"cup_qf_mode_{i}", horizontal=True, label_visibility="collapsed")
+                                with c2:
+                                    if mode == "Manual":
+                                        win = st.selectbox("Winner", [hi, lo], key=f"cup_qf_win_{i}", label_visibility="collapsed")
+                                        s["cup_overrides"][("qf", i)] = win
 
                             if st.button("Sim QF", key="sim_qf"):
                                 s = step_cup_qf(s)
@@ -2073,8 +2136,15 @@ with tabs[4]:
 
                             if cup["sf"] is None:
                                 st.markdown("### Semifinal Matchups")
-                                matches = [f"{lo} at {hi}" for hi, lo in cup["sf_matchups"]]
-                                st.dataframe(pd.DataFrame([{"Matchup": m} for m in matches]), hide_index=True, use_container_width=True)
+                                for i, (hi, lo) in enumerate(cup["sf_matchups"]):
+                                    st.write(f"**{hi}** vs **{lo}**")
+                                    c1, c2 = st.columns([1, 1])
+                                    with c1:
+                                        mode = st.radio("Action", ["Sim", "Manual"], key=f"cup_sf_mode_{i}", horizontal=True, label_visibility="collapsed")
+                                    with c2:
+                                        if mode == "Manual":
+                                            win = st.selectbox("Winner", [hi, lo], key=f"cup_sf_win_{i}", label_visibility="collapsed")
+                                            s["cup_overrides"][("sf", i)] = win
 
                                 if st.button("Sim SF", key="sim_sf"):
                                     s = step_cup_sf(s)
@@ -2088,7 +2158,16 @@ with tabs[4]:
                                     hi = cup["sf"][0]["winner"]
                                     lo = cup["sf"][1]["winner"]
                                     st.markdown("### Cup Final")
-                                    st.write(f"{hi} vs {lo}")
+                                    st.write(f"**{hi}** vs **{lo}**")
+                                    
+                                    c1, c2 = st.columns([1, 1])
+                                    with c1:
+                                        mode = st.radio("Action", ["Sim", "Manual"], key="cup_final_mode", horizontal=True, label_visibility="collapsed")
+                                    with c2:
+                                        if mode == "Manual":
+                                            win = st.selectbox("Winner", [hi, lo], key="cup_final_win", label_visibility="collapsed")
+                                            s["cup_overrides"][("final", 0)] = win
+
                                     if st.button("Sim Cup Final", key="sim_cup_final"):
                                         s = step_cup_final(s)
                                         s["phase"] = "soe"
@@ -2125,8 +2204,15 @@ with tabs[4]:
             for stage in ["r32", "r16", "qf", "sf"]:
                 if soe[stage] is None:
                     st.markdown(f"### {stage.upper()} Matchups")
-                    matches = [f"{t1} vs {t2}" for t1, t2 in soe[f"{stage}_matchups"]]
-                    st.dataframe(pd.DataFrame([{"Matchup": m} for m in matches]), hide_index=True, use_container_width=True)
+                    for i, (hi, lo) in enumerate(soe[f"{stage}_matchups"]):
+                        st.write(f"**{hi}** vs **{lo}**")
+                        c1, c2 = st.columns([1, 1])
+                        with c1:
+                            mode = st.radio("Action", ["Sim", "Manual"], key=f"soe_{stage}_mode_{i}", horizontal=True, label_visibility="collapsed")
+                        with c2:
+                            if mode == "Manual":
+                                win = st.selectbox("Winner", [hi, lo], key=f"soe_{stage}_win_{i}", label_visibility="collapsed")
+                                s["soe_overrides"][(stage, i)] = win
 
                     if st.button(f"Sim {stage.upper()}", key=f"sim_soe_{stage}"):
                         s = step_soe(s, stage)
@@ -2141,7 +2227,16 @@ with tabs[4]:
                 if soe["final"] is None:
                     w = [x["winner"] for x in soe["sf"]]
                     st.markdown("### SOE Final")
-                    st.write(f"{w[0]} vs {w[1]}")
+                    st.write(f"**{w[0]}** vs **{w[1]}**")
+                    
+                    c1, c2 = st.columns([1, 1])
+                    with c1:
+                        mode = st.radio("Action", ["Sim", "Manual"], key="soe_final_mode", horizontal=True, label_visibility="collapsed")
+                    with c2:
+                        if mode == "Manual":
+                            win = st.selectbox("Winner", [w[0], w[1]], key="soe_final_win", label_visibility="collapsed")
+                            s["soe_overrides"][("final", 0)] = win
+
                     if st.button("Sim SOE Final", key="sim_soe_final"):
                         s = step_soe_final(s)
                         s["phase"] = "playoffs"
@@ -2179,3 +2274,104 @@ with tabs[4]:
                 with col2:
                     if st.button("⏩⏩ Sim Rest of Playoffs", key="sim_rest_playoffs"):
                         s = step_playoffs_entire(s)
+                        st.session_state[LIVE_KEY] = s
+                        st.rerun()
+
+                # Show manual overrides for the current stage
+                stage = p["stage"]
+                if stage == "wc":
+                    matchups = p["wc_matchups"]
+                    comp = "Wild Card"
+                elif stage == "div":
+                    matchups = p["div_matchups"]
+                    comp = "Divisional"
+                elif stage == "bc":
+                    matchups = p["bc_matchups"]
+                    comp = "Bracket Championship"
+                elif stage == "sb":
+                    matchups = p["sb_matchups"]
+                    comp = "Super Bowl"
+                
+                if stage != "sb":
+                    st.markdown(f"### {comp} Matchups")
+                    
+                    show_matchup_previews(matchups, label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
+
+                    for i, (hi, lo) in enumerate(matchups):
+                        st.write(f"**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
+                        c1, c2 = st.columns([1, 1])
+                        with c1:
+                            mode = st.radio("Action", ["Sim", "Manual"], key=f"playoff_{stage}_mode_{i}", horizontal=True, label_visibility="collapsed")
+                        with c2:
+                            if mode == "Manual":
+                                win = st.selectbox("Winner", [hi, lo], key=f"playoff_{stage}_win_{i}", label_visibility="collapsed")
+                                s["playoff_overrides"][(stage, i)] = win
+                            elif (stage, i) in s["playoff_overrides"]:
+                                del s["playoff_overrides"][(stage, i)]
+
+                    if st.button(f"Sim Next {comp} Game", key=f"sim_next_{stage}"):
+                        idx = p["current_idx"]
+                        if idx < len(matchups):
+                            f_win = s["playoff_overrides"].get((stage, idx))
+                            s = sim_one_playoff_game(s, forced_winner=f_win)
+                            st.session_state[LIVE_KEY] = s
+                            st.rerun()
+                else:
+                    hi, lo = matchups[0]
+                    st.markdown(f"### {comp} Matchup")
+                    
+                    show_matchup_previews([(hi, lo)], label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
+
+                    st.write(f"**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
+                    c1, c2 = st.columns([1, 1])
+                    with c1:
+                        mode = st.radio("Action", ["Sim", "Manual"], key=f"playoff_{stage}_mode_0", horizontal=True, label_visibility="collapsed")
+                    with c2:
+                        if mode == "Manual":
+                            win = st.selectbox("Winner", [hi, lo], key=f"playoff_{stage}_win_0", label_visibility="collapsed")
+                            s["playoff_overrides"][(stage, 0)] = win
+                        elif (stage, 0) in s["playoff_overrides"]:
+                            del s["playoff_overrides"][(stage, 0)]
+
+                    if st.button(f"Sim {comp}", key=f"sim_next_{stage}"):
+                        f_win = s["playoff_overrides"].get((stage, 0))
+                        s = sim_one_playoff_game(s, forced_winner=f_win)
+                        st.session_state[LIVE_KEY] = s
+                        st.rerun()
+
+            st.markdown("---")
+            for stg, label in [("wc", "Wild Card"), ("div", "Divisional"), ("bc", "Bracket Championship"), ("sb", "Super Bowl")]:
+                if p[stg]:
+                    st.markdown(f"**{label} Results**")
+                    show_games(p[stg])
+
+            if p["stage"] == "done":
+                st.success(f"🏆 Super Bowl Champion: **{p['sb'][0]['winner']}**")
+                if st.button("✅ Finalize Season & Apply Rating Changes", type="primary"):
+                    new_ratings, deltas = evolve_ratings(s)
+                    st.session_state["GLOBAL_RATINGS"] = new_ratings
+                    
+                    hist_entry = {
+                        "Season": s["season"],
+                        "Seed": s["run_seed"],
+                        "League Champ": s["league_champion"],
+                        "Cup Champ": s["cup"]["final"]["winner"],
+                        "SOE Champ": s["soe"]["final"]["winner"],
+                        "SB Champ": s["playoffs"]["sb"][0]["winner"],
+                        "Deltas": deltas,
+                        "Ranked": m10_league_table(s)[0],
+                        "Table": m10_league_table(s)[1],
+                        "Cup Final": s["cup"]["final"],
+                        "SOE Final": s["soe"]["final"],
+                        "SB Final": s["playoffs"]["sb"][0],
+                        "Cup Data": s["cup"],
+                        "SOE Data": s["soe"],
+                        "Playoff Data": s["playoffs"],
+                        "All Games": s["league_results"],
+                    }
+                    st.session_state["history"].append(hist_entry)
+                    update_all_time_stats(hist_entry)
+                    
+                    st.session_state["next_season"] += 1
+                    st.session_state[LIVE_KEY] = None
+                    st.rerun()
