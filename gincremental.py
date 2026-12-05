@@ -772,6 +772,7 @@ def play_bo7(state, hi, lo, tag, idx, forced_winner=None):
     games = []
     ratings = get_season_ratings(state)
 
+    # Modified: all 7 games always played
     for g in range(7):
         subs = game_subs(
             state["run_seed"], state["season"], tag, idx * 10 + g,
@@ -788,9 +789,6 @@ def play_bo7(state, hi, lo, tag, idx, forced_winner=None):
 
         wins[r["winner"]] += 1
         games.append(r)
-        
-        if wins[hi] == 4 or wins[lo] == 4:
-            break
 
     winner = hi if wins[hi] > wins[lo] else lo
 
@@ -2255,6 +2253,15 @@ with tabs[4]:
             p = s["playoffs"]
             _, table = m10_league_table(s)
 
+            # 2) Proceed Button logic
+            if p["stage"] != "done":
+                stage_names = {"wc": "Divisional Round", "div": "Bracket Championship", "bc": "Super Bowl"}
+                if p["stage"] in stage_names:
+                    if st.button(f"⏭️ Proceed to {stage_names[p['stage']]}", type="primary", use_container_width=True):
+                        s = step_playoffs_rest_of_round(s)
+                        st.session_state[LIVE_KEY] = s
+                        st.rerun()
+
             st.markdown("**Playoff Seeds**")
             seed_rows = [{"Seed": k, "Team": v, "Qualification": p["qual_reasons"][v]} for k, v in sorted(p["seeds"].items())]
             st.dataframe(pd.DataFrame(seed_rows), hide_index=True, use_container_width=True)
@@ -2288,18 +2295,22 @@ with tabs[4]:
                 
                 st.markdown(f"### {comp} Matchups")
                 
+                # 3) Seed extraction fix passed to show_matchup_previews
                 show_matchup_previews(matchups, label="", seeds=p["seeds"], is_playoff=True, p_data=p, current_table=table)
 
                 for i, (hi, lo) in enumerate(matchups):
                     is_current = (i == p["current_idx"])
                     label_prefix = "▶️ " if is_current else ("✅ " if i < p["current_idx"] else "")
                     
-                    st.write(f"{label_prefix}**({p['seeds'].get(hi, '?')}) {hi}** vs **({p['seeds'].get(lo, '?')}) {lo}**")
+                    # 3) Fixed seed extraction in direct rendering
+                    hi_seed = next((k for k, v in p["seeds"].items() if v == hi), "?")
+                    lo_seed = next((k for k, v in p["seeds"].items() if v == lo), "?")
+                    
+                    st.write(f"{label_prefix}**({hi_seed}) {hi}** vs **({lo_seed}) {lo}**")
                     
                     if is_current:
                         c1, c2 = st.columns([1, 1])
                         with c1:
-                            # Use on_change or direct key read to avoid lag
                             mode = st.radio("Action", ["Sim", "Manual"], key=f"playoff_{stage}_mode_{i}", horizontal=True, label_visibility="collapsed")
                         with c2:
                             if mode == "Manual":
@@ -2313,7 +2324,6 @@ with tabs[4]:
 
                 if p["current_idx"] < len(matchups):
                     if st.button(f"Sim Next {comp} Game", key=f"sim_next_{stage}"):
-                        # Directly read from session state to bypass render lag
                         mode_key = f"playoff_{stage}_mode_{p['current_idx']}"
                         win_key = f"playoff_{stage}_win_{p['current_idx']}"
                         
